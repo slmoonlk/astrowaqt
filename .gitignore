@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+build/
+dist/
+# JPL ephemerides and IERS data are downloaded, not versioned
+data/*.bsp
+data/finals2000A.all

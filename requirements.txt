@@ -1,0 +1,4 @@
+skyfield
+geographiclib
+numpy
+pytest
