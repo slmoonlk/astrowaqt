@@ -52,6 +52,8 @@ class Setup:
     temperature_c: float
     pressure_hpa: float
     highlat: H.HighLatRule | None = None  # high-latitude rule (see `core.highlat`); None: real times only
+    isha_interval_min: float = 0.0        # > 0: Isha is this many minutes after Maghrib, and its angle is not used
+    precaution_min: tuple = ()            # ((event name, minutes added), ...), as in `prayer.with_extras`
 
     def observer(self, site: Site) -> Observer:
         return Observer(site.lat, site.lon, self.ground_elev_m, self.observer_elev_m, self.use_observer_elev,
@@ -106,7 +108,8 @@ class Event:
     local_date: CivilDate | None = None
     local_sec: float | None = None        # seconds after local midnight of `local_date`, exact
     sun: SunState | None = None
-    derived: bool = False                 # Imsak: Fajr minus a fixed time, no search
+    derived: bool = False                 # a fixed time from another event, no search: Imsak, Isha as an interval
+    added_min: float = 0.0                # precaution minutes in `t`; `sun` is the Sun before them, at its sign
     estimated: str | None = None          # the high-latitude rule that estimated it (a `highlat` key); None: real
     absent: str | None = None             # why it does not occur (a `highlat.ABSENT` key)
 
@@ -122,6 +125,18 @@ class Day:
     offset_h: float
     offset_kind: str                      # fixed | standard | DST | LMT
     events: dict[str, Event] = field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------------------- words
+def isha_words(angle: float, interval_min: float) -> str:
+    """Isha's rule: "Isha 15°", or "Isha 90 min after Maghrib" as an interval."""
+    return f"Isha {interval_min:g} min after Maghrib" if interval_min > 0 else f"Isha {angle:g}°"
+
+
+def precaution_words(precaution_min: tuple) -> str:
+    """The precaution minutes in one line, in the day's order, "Dhuhr +4 min, Maghrib +3 min"; "" when none."""
+    minutes = dict(precaution_min)
+    return ", ".join(f"{n} {minutes[n]:+g} min" for n in NAMES if minutes.get(n))
 
 
 # ---------------------------------------------------------------------------------------- rounding
@@ -280,6 +295,26 @@ def _with_imsak(day: Day, imsak_min: int | None) -> None:
         day.events[IMSAK] = Event(IMSAK, None, derived=True)
 
 
+def _add_events(day: Day, signs: dict, states: dict, estimated: dict, absent: dict, setup: Setup) -> None:
+    """Fill `day` with its events from the Sun's signs (`signs`: name -> Skyfield Time or None, `states`: name ->
+    SunState at the sign), moved by the Isha interval and the precaution minutes of `setup` as for a single day
+    (`prayer.with_extras`). Used by both the batched and the day-by-day path."""
+    minutes = dict(setup.precaution_min)
+    moved = prayer.with_extras({n: float(t.tt) if t is not None else None for n, t in signs.items()}, estimated,
+                               absent, setup.isha_interval_min, minutes)
+    for name in NAMES:
+        t = signs[name]
+        if name in moved:
+            t = ts.tt_jd(moved[name]) if moved[name] is not None else None
+        derived = name == "Isha" and setup.isha_interval_min > 0
+        if t is None:
+            day.events[name] = Event(name, None, absent=absent.get(name), derived=derived)
+            continue
+        ld, ls = _local(t, day.offset_h)
+        day.events[name] = Event(name, t, ld, ls, None if derived else states.get(name), derived=derived,
+                                 added_min=float(minutes.get(name, 0.0)), estimated=estimated.get(name))
+
+
 def hourly_nutation(lo: float, hi: float):
     """IAU 2000A nutation computed once per hour over [lo, hi] and interpolated: the full series (1,300+ terms)
     for every search sample was most of the run time. Its shortest notable periods are days, so the hourly grid
@@ -323,7 +358,6 @@ def _compute_range(site: Site, setup: Setup, days: list[CivilDate], ephemeris, o
         t0s.append(float(a.tt))
         t1s.append(float(b.tt))
     t0s, t1s = np.array(t0s), np.array(t1s)
-    bounds = np.append(t0s, t1s[-1])                       # day k is [bounds[k], bounds[k+1])
     lo, hi = t0s[0] - 0.75, t1s[-1] + 0.75                  # covers Fajr (t0 - 0.5) and Isha (t1 + 0.5) windows
     earth, sun, _ = ephemeris.bodies(ts.tt_jd((t0s[0] + t1s[-1]) / 2))
     vantage = obs.vantage(earth)
@@ -337,10 +371,6 @@ def _compute_range(site: Site, setup: Setup, days: list[CivilDate], ephemeris, o
             raise InterruptedError("export cancelled")
         progress(int(n * done[0] / steps), n)
 
-    def day_of(tt):
-        """Index of the local day that contains each TT (clipped to the stretch)."""
-        return np.clip(np.searchsorted(bounds, tt, side="right") - 1, 0, n - 1)
-
     # Dhuhr: meridian transits (skyfield's meridian_transits, as `sun.transits`)
     from skyfield.almanac import meridian_transits
     f_tr = meridian_transits(S.bodies_eph((earth, sun, None)), sun, obs.topos)
@@ -348,16 +378,16 @@ def _compute_range(site: Site, setup: Setup, days: list[CivilDate], ephemeris, o
     up_transits = tr_t[tr_v == 1]
     tick()
 
-    # Sunrise / Maghrib: upper limb on the horizon, semidiameter from each day's middle (as `sun.rise_set`)
-    mids = ts.tt_jd((t0s + t1s) / 2)
-    sd_day = np.degrees(np.arcsin(S.SUN_RADIUS_KM / vantage.at(mids).observe(sun).apparent().distance().km))
-    h_day = obs.horizon_deg - sd_day
+    # Sunrise / Maghrib: upper limb on the horizon, semidiameter from the solar day's noon (as `compute_prayers`)
+    noon_app = vantage.at(ts.tt_jd(up_transits)).observe(sun).apparent()
+    h_noon = obs.horizon_deg - np.degrees(np.arcsin(S.SUN_RADIUS_KM / noon_app.distance().km))
+    between = (up_transits[1:] + up_transits[:-1]) / 2       # about the lower transits: where solar days meet
 
     def above_horizon(tt):
-        """Upper limb's height (degrees) above the day's horizon at each TT; > 0 when the Sun is up."""
+        """Upper limb's height (degrees) above its solar day's horizon at each TT; > 0 when the Sun is up."""
         t = ts.tt_jd(tt)
         t._nutation_angles_radians = iau2000b_radians(t)
-        return vantage.at(t).observe(sun).apparent().altaz()[0].degrees - h_day[day_of(tt)]
+        return vantage.at(t).observe(sun).apparent().altaz()[0].degrees - h_noon[np.searchsorted(between, tt)]
     # Bracketed between transits, not sampled: a 6-hour grid missed nights shorter than its step (Alta in May)
     rises, sets = S.bracketed_crossings(above_horizon, np.concatenate(([lo], tr_t, [hi])))
     tick()
@@ -424,8 +454,10 @@ def _compute_range(site: Site, setup: Setup, days: list[CivilDate], ephemeris, o
     times: list[list[tuple[str, float | None]]] = []
     for k in range(n):
         noon = noons[k]
-        ev = {"Sunrise": first_in(rises, t0s[k], t1s[k]), "Dhuhr": noon, "Maghrib": last_in(sets, t0s[k], t1s[k])}
+        ev = {"Dhuhr": noon}
         if noon is not None:
+            ev["Sunrise"] = last_in(rises, noon - prayer.HALF_DAY, noon)      # around noon, as `compute_prayers`
+            ev["Maghrib"] = first_in(sets, noon, noon + prayer.HALF_DAY)
             ev["Fajr"] = last_in(fajr_up, t0s[k] - 0.5, noon)
             ev["Isha"] = first_in(isha_down, noon, t1s[k] + 0.5)
             for name in (ASR_SHAFII, ASR_HANAFI):
@@ -484,14 +516,10 @@ def _compute_range(site: Site, setup: Setup, days: list[CivilDate], ephemeris, o
     out: list[Day] = []
     for k, d in enumerate(days):
         day = Day(d, offs[k], kinds[k])
-        for name, tt in times[k]:
-            est, why = marks[k].get(name, (None, None))
-            if tt is None:
-                day.events[name] = Event(name, None, absent=why)
-                continue
-            t = ts.tt_jd(tt)
-            ld, ls = _local(t, offs[k])
-            day.events[name] = Event(name, t, ld, ls, states.get((k, name)), estimated=est)
+        _add_events(day, {name: ts.tt_jd(tt) if tt is not None else None for name, tt in times[k]},
+                    {name: states.get((k, name)) for name in NAMES},
+                    {name: m[0] for name, m in marks[k].items() if m[0]},
+                    {name: m[1] for name, m in marks[k].items() if m[1]}, setup)
         _with_imsak(day, imsak_min)
         out.append(day)
     if with_sun:
@@ -577,6 +605,7 @@ def compute_daily(site: Site, setup: Setup, start: CivilDate, end: CivilDate, ep
         noon_c = CivilDate(d.year, d.month, d.day, 12)
         off, kind = offset_for(noon_c)
         bodies = ephemeris.bodies(utc_time(noon_c, off))
+        # the Sun's signs alone: the interval and the precaution minutes are added after the audit (`_add_events`)
         evs = {e.name: e for e in prayer.compute_prayers(bodies, obs, noon_c, off, setup.fajr_angle, setup.isha_angle,
                                                          highlat=setup.highlat)}
         dec_noon = S.sun_dec_deg(bodies, obs, evs["Dhuhr"].time) if evs["Dhuhr"].time is not None else None
@@ -587,15 +616,10 @@ def compute_daily(site: Site, setup: Setup, start: CivilDate, end: CivilDate, ep
                 eph_name = ephemeris.coverage_for(utc_time(noon_c, off)).path.name
             except Exception:  # noqa: BLE001 - informative only
                 eph_name = ""
-        for name in NAMES:
-            e = evs[name]
-            t = e.time
-            if t is None:
-                day.events[name] = Event(name, None, absent=e.absent)
-                continue
-            ld, ls = _local(t, off)
-            sun = _sun_state(bodies, obs, t, name, setup, dec_noon, eph_name, e.estimated) if with_sun else None
-            day.events[name] = Event(name, t, ld, ls, sun, estimated=e.estimated)
+        states = {n: _sun_state(bodies, obs, e.time, n, setup, dec_noon, eph_name, e.estimated)
+                  for n, e in evs.items() if e.time is not None} if with_sun else {}
+        _add_events(day, {n: evs[n].time for n in NAMES}, states, {n: e.estimated for n, e in evs.items() if e.estimated},
+                    {n: e.absent for n, e in evs.items() if e.absent}, setup)
         _with_imsak(day, imsak_min)
         if with_sun:
             _minute_altitudes(list(day.events.values()), obs.vantage(bodies[0]), bodies[1], obs)

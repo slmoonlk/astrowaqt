@@ -734,7 +734,10 @@ def _day_events(site: C.Site, setup: C.Setup, obs: Observer, opts: SunOptions, d
                         if r[f"_tt_{ev}"] is not None:
                             found[(r[f"_tt_{ev}"], name)] = None
     if "prayers" in on:
-        for day in C.compute(site, setup, days[0], days[-1], ephemeris, offset_for, imsak_min=None):
+        # from the day before: its Maghrib and Isha can fall after midnight, on the first day here
+        first = utc_time(CivilDate(days[0].year, days[0].month, days[0].day, 12), 0)
+        before = to_civil(ts.tt_jd(first.tt - 1.0), 0)
+        for day in C.compute(site, setup, CivilDate(before.year, before.month, before.day), days[-1], ephemeris, offset_for, imsak_min=None):
             for name in PRAYER_ROWS:
                 e = day.events.get(name)
                 if e is not None and e.t is not None:

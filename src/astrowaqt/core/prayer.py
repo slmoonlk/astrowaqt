@@ -2,8 +2,10 @@
 
 The rules, for one local day [t0, t1):
 
-* Sunrise / Maghrib: the Sun's upper limb on the observer's horizon (refraction + dip + terrestrial refraction),
-  see :func:`sun.rise_set`.
+* Sunrise / Maghrib: the Sun's upper limb on the observer's horizon (refraction + dip + terrestrial refraction), see
+  :func:`sun.rise_set`: the sunrise before the day's noon and the sunset after it. Where the Sun sets after local
+  midnight (Reykjavik in June) the Maghrib of a day carries the next date; the sunset just after the day's own first
+  midnight belongs to the evening before.
 * Dhuhr: the Sun's upper meridian transit (no added minutes). On a Friday it is shown as Jummah
   (:func:`shown_name`); the event keeps the name "Dhuhr" in the code and in saved options.
 * Fajr / Isha: the Sun's centre at −`fajr_angle` / −`isha_angle` degrees (airless), the last upward crossing
@@ -116,6 +118,33 @@ def asr_altitude(lat: float, dec: float, factor: float, temperature_c: float | N
     return math.degrees(math.atan(1.0 / (factor + noon_shadow(lat, dec, temperature_c, pressure_hpa))))
 
 
+# Half a solar day, with a margin for the lower transit, which is not exactly half a day from noon (days). No rise or
+# set of another solar day can fall in the margin: past the lower transit the Sun climbs again, and before it, sinks.
+HALF_DAY = 0.501
+
+
+def with_extras(times: dict, estimated: dict, absent: dict, isha_interval_min: float = 0.0,
+                precaution_min: dict | None = None) -> dict:
+    """The times that the options move after the Sun's rules: name -> new TT Julian Date (None: does not occur).
+
+    `times` maps every event name to its TT Julian Date or None. Isha as an interval is counted from Maghrib before
+    Maghrib's own precaution minutes, and takes Maghrib's high-latitude rule or reason: `estimated` and `absent`
+    (name -> key) are updated in place. Shared by the single day and the date ranges, so both give the same times."""
+    out = {}
+    if isha_interval_min > 0:
+        sunset = times["Maghrib"]
+        out["Isha"] = sunset + isha_interval_min / 1440.0 if sunset is not None else None
+        for marks in (estimated, absent):
+            marks.pop("Isha", None)
+            if marks.get("Maghrib"):
+                marks["Isha"] = marks["Maghrib"]
+    for name, minutes in (precaution_min or {}).items():
+        t = out.get(name, times.get(name))
+        if t is not None and minutes:
+            out[name] = t + minutes / 1440.0
+    return out
+
+
 def compute_prayers(bodies, obs: Observer, civil: CivilDate, utc_offset_hours: float,
                     fajr_angle: float = 15.0, isha_angle: float = 15.0, isha_interval_min: float = 0.0,
                     precaution_min: dict | None = None, highlat: H.HighLatRule | None = None) -> list[PrayerEvent]:
@@ -129,16 +158,17 @@ def compute_prayers(bodies, obs: Observer, civil: CivilDate, utc_offset_hours: f
     t0, t1 = day_bounds(civil, utc_offset_hours)
     alt_fn = S.sun_alt_fn(bodies, obs)
 
-    rises, sets = S.rise_set(bodies, obs, t0, t1)
     noons = S.transits(bodies, obs, t0, t1)
-    sunrise = rises[0] if rises else None
-    sunset = sets[-1] if sets else None
     noon = noons[0] if noons else None
 
-    fajr = isha = None
+    fajr = isha = sunrise = sunset = None
     asr: dict[float, object | None] = {1.0: None, 2.0: None}
     # Without a transit (cannot happen on Earth, but the search could miss it) the other searches have no anchor.
     if noon is not None:
+        # Sunrise and Maghrib around this noon, not in the clock's day: the sunset may come after local midnight
+        rises, sets = S.rise_set(bodies, obs, ts.tt_jd(noon.tt - HALF_DAY), ts.tt_jd(noon.tt + HALF_DAY))
+        rises, sets = [t for t in rises if t.tt < noon.tt], [t for t in sets if t.tt > noon.tt]
+        sunrise, sunset = rises[-1] if rises else None, sets[0] if sets else None
         # Fajr: the LAST upward crossing of −fajr_angle before noon, searched from half a day before midnight
         t_prev = ts.tt_jd(t0.tt - 0.5)
         times, up = crossings(alt_fn, t_prev, noon, -fajr_angle)
@@ -172,16 +202,8 @@ def compute_prayers(bodies, obs: Observer, civil: CivilDate, utc_offset_hours: f
         estimated = {n: r.estimated for n, r in res.items() if r.estimated}
         absent = {n: r.absent for n, r in res.items() if r.absent}
 
-    if isha_interval_min > 0:
-        sunset_t = times[NAMES.index("Maghrib")]
-        times[NAMES.index("Isha")] = (ts.tt_jd(sunset_t.tt + isha_interval_min / 1440.0) if sunset_t is not None
-                                      else None)
-        estimated.pop("Isha", None)
-        if "Maghrib" in estimated:
-            estimated["Isha"] = estimated["Maghrib"]
-        if sunset_t is not None:
-            absent.pop("Isha", None)
-    if precaution_min:
-        times = [t if t is None or not precaution_min.get(n) else ts.tt_jd(t.tt + precaution_min[n] / 1440.0)
-                 for n, t in zip(NAMES, times)]
+    moved = with_extras({n: float(t.tt) if t is not None else None for n, t in zip(NAMES, times)}, estimated, absent,
+                        isha_interval_min, precaution_min)
+    times = [t if n not in moved else ts.tt_jd(moved[n]) if moved[n] is not None else None
+             for n, t in zip(NAMES, times)]
     return _events(bodies, obs, list(zip(NAMES, times)), estimated, absent)

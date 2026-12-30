@@ -88,3 +88,15 @@ def test_geocentric_alt_at_the_zenith_is_90_not_nan():
     # a body on the meridian (RA = sidereal time + longitude / 15) with dec == lat stands at the zenith
     alts = np.array([geocentric_alt(5.0, lat, 5.0, float(lat), 0.0) for lat in lats])
     assert not np.isnan(alts).any() and np.allclose(alts, 90.0)
+
+
+def test_short_moon_evening_has_its_moonset():
+    """Reykjavik, 6 June 2027: the Moon is down for under 6 hours, and its set 2.6 h after sunset must be found (it
+    was "no moonset", though the crescent is easy to see)."""
+    obs = Observer(64.1466, -21.9426, 0, 0, True, 5, 1005)
+    b = EphemerisManager(paths.DATA_DIR).bodies(ts.utc(2027, 6, 6))
+    conj = next(e.time.tt for e in phase_events(b, ts.utc(2027, 6, 1), ts.utc(2027, 6, 10)) if e.phase == 0)
+    ev = Cr.evening(b, obs, CivilDate(2027, 6, 6), 0.0, conj)
+    assert not ev.why_not and ev.yallop[0] == "A" and ev.odeh[0] == "A"
+    assert ev.moonset.tt == pytest.approx(ts.utc(2027, 6, 7, 2, 18, 49.858).tt, abs=0.002 / 86400)
+    assert ev.lag == pytest.approx(2.59384, abs=1e-5)

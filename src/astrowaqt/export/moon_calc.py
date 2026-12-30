@@ -50,7 +50,6 @@ RA_ITEMS = SC.RA_ITEMS
 DAY_SECONDS = SC.DAY_SECONDS
 CHUNK_DAYS = {"daily": 366, "positions": 31}    # days searched or sampled at once (memory stays small)
 MAX_ROWS = SC.MAX_ROWS
-SEARCH_STEP = SC.SEARCH_STEP                    # 30 min: the Moon is up or down for hours (polar grazes aside)
 EARTH_RADIUS_KM = 6378.137                      # WGS-84 equatorial radius, for the horizontal parallax
 AT = ("0h", "12h", "sunset")                    # daily table: the phase and the geometry at 0h, 12h or sunset
 # The daily table's values that depend on the centre (plain key from the place, key + "_g" from the Earth's centre)
@@ -311,15 +310,17 @@ def moon_searches(bodies, obs: Observer, opts: MoonOptions, lo: float, hi: float
     v = obs.vantage(earth)
     hz = SC.horizon(obs, opts)
 
-    def is_up(t):
-        """1 while the Moon's limb (or centre) is above the horizon at `t`, else 0."""
+    def above(tt):
+        """Height (degrees) of the Moon's limb (or centre) over the horizon at each TT; > 0 while it is up."""
+        t = ts.tt_jd(tt)
         nut(t)
         alt, _az, dist = v.at(t).observe(moon).apparent().altaz()
         sd = semidiameter(dist.km) if opts.limb else 0.0
-        return (alt.degrees > hz - sd).astype(int)
-    rs_t, rs_v = C.discrete(lo, hi, is_up, SEARCH_STEP)
+        return alt.degrees - (hz - sd)
+    # Not sampled only: near the polar circles the Moon can be up or down for minutes
+    rises, sets = M.horizon_crossings(above, lo, hi)
     if not transits:
-        return rs_t[rs_v == 1], np.array([]), rs_t[rs_v == 0]
+        return rises, np.array([]), sets
     f_tr = almanac.meridian_transits(bodies_eph(bodies), moon, obs.topos)
 
     def west(t):
@@ -327,7 +328,7 @@ def moon_searches(bodies, obs: Observer, opts: MoonOptions, lo: float, hi: float
         nut(t)
         return f_tr(t)
     tr_t, tr_v = C.discrete(lo, hi, west, f_tr.step_days)
-    return rs_t[rs_v == 1], tr_t[tr_v == 1], rs_t[rs_v == 0]
+    return rises, tr_t[tr_v == 1], sets
 
 
 def new_moons(bodies, lo: float, hi: float) -> np.ndarray:

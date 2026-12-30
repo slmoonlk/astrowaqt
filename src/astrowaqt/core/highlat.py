@@ -251,9 +251,11 @@ def _scan(bodies, obs: Observer, guess: np.ndarray, fajr: float, isha: float, wi
     out.ev["Isha"] = _roots(sun.alt, noon, after, np.full(len(noon), -isha))
     out.ev["Dhuhr"] = noon.copy()
     if with_asr:
-        dec = dec_noon
+        # the noon shadow from the refracted noon Sun, as `prayer.asr_altitude` with the air
+        noon_alt = S.refract_deg(90.0 - np.abs(obs.lat - dec_noon), obs.temperature_c, obs.pressure_hpa)
+        noon_shadow = 1.0 / np.tan(np.radians(noon_alt))
         for name, factor in (("Asr I", 1.0), ("Asr II", 2.0)):
-            target = np.degrees(np.arctan(1.0 / (factor + np.tan(np.radians(np.abs(obs.lat - dec))))))
+            target = np.degrees(np.arctan(1.0 / (factor + noon_shadow)))
             out.ev[name] = _roots(sun.refracted, noon, after, target)
     return out
 

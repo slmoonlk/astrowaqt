@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 from skyfield import almanac
 from skyfield.errors import EphemerisRangeError
+from skyfield.nutationlib import iau2000b_radians
 
 from .observer import Observer
 from .sun import Position, bodies_eph, split_events
@@ -182,16 +183,77 @@ def rise_transit_set(bodies, obs: Observer, t0, t1):
     return rises, transits, sets
 
 
+# How `horizon_crossings` looks for the Moon's rises and sets (days, degrees)
+SAMPLE_D = 1 / 24                       # the altitude curve is sampled this often ...
+# ... and a turning point this close to the horizon is located itself: between two samples the curve bulges 0.5° at
+# most, so a farther one hides nothing
+GRAZE_DEG = 1.0
+TURN_D = 10 / 1440                      # the spacing of the three samples that locate it
+CROSSING_TOL_D = 1e-9                   # rise and set times are refined to this (about 0.1 ms)
+SECTIONS = 13                           # pieces an interval is cut into per vectorised call: 13^7 take an hour there
+
+
+def horizon_crossings(above, lo: float, hi: float) -> tuple[np.ndarray, np.ndarray]:
+    """Moonrises and moonsets in [lo, hi] (TT Julian Dates), as two sorted TT arrays. `above(tt)` gives the height in
+    degrees of the Moon's limb (or centre) over the horizon at an array of TT; positive while it is up.
+
+    Near the polar circles the Moon can be up, or down, for minutes only, around its highest or lowest point, which a
+    sampled search steps over. Its declination changes by up to 6° a day, so that point is not at the meridian transit
+    (as `sun.rise_set` can take it to be) but minutes away at 65° to 70° latitude, and hours near the poles. Here
+    the curve is sampled every hour, and a turning point near the horizon (a parabola through three samples) is
+    located on the curve and becomes a sample too. The curve then only rises or only falls between neighbouring
+    samples, and each change of sign is one event.
+    """
+    tt = np.linspace(lo, hi, max(3, math.ceil((hi - lo) / SAMPLE_D) + 1))
+    y = above(tt)
+    turn, height = _parabola_top(tt[1:-1], tt[1] - tt[0], y[:-2], y[1:-1], y[2:])
+    near = turn[(np.abs(turn - tt[1:-1]) <= tt[1] - tt[0]) & (np.abs(height) < GRAZE_DEG)]
+    if len(near):
+        d = min(TURN_D, (hi - lo) / 2)
+        mid = np.clip(near, lo + d, hi - d)                  # never outside [lo, hi]: the ephemeris may end there
+        y3 = above(np.concatenate((mid - d, mid, mid + d))).reshape(3, -1)
+        turn, _height = _parabola_top(mid, d, *y3)
+        turn = np.unique(np.clip(np.where(np.abs(turn - near) <= SAMPLE_D, turn, near), lo, hi))
+        tt, order = np.unique(np.concatenate((tt, turn)), return_index=True)
+        y = np.concatenate((y, above(turn)))[order]
+    k = np.flatnonzero((y[:-1] > 0) != (y[1:] > 0))
+    a, b, rising = tt[k], tt[k + 1], y[k + 1] > 0
+    share = np.arange(1, SECTIONS) / SECTIONS
+    while len(k) and np.max(b - a) > CROSSING_TOL_D:
+        cuts = a + np.multiply.outer(share, b - a)
+        passed = (above(cuts.ravel()).reshape(cuts.shape) > 0) == rising
+        i = np.where(passed.any(axis=0), passed.argmax(axis=0), SECTIONS - 1)    # the first cut after the event
+        ends = np.vstack((a, cuts, b))
+        a, b = ends[i, np.arange(len(k))], ends[i + 1, np.arange(len(k))]
+    return b[rising], b[~rising]
+
+
+def _parabola_top(mid, step: float, before, at, after) -> tuple[np.ndarray, np.ndarray]:
+    """(time, value) of the turning point of the parabola through three samples `step` apart, the middle one at
+    `mid` (arrays). Infinitely far away where the three lie on a straight line."""
+    slope, bend = (after - before) / 2, after - 2 * at + before
+    with np.errstate(divide="ignore", invalid="ignore"):
+        x = np.where(bend != 0, -slope / bend, np.inf)
+        return mid + x * step, np.where(bend != 0, at + slope * x / 2, np.inf)
+
+
 def rise_set(bodies, obs: Observer, t0, t1):
     """Moon rises and sets in [t0, t1] as two lists of Skyfield Times, as `rise_transit_set` finds them, without
-    the transit search (which costs as much again: the crescent's evenings need only the moonset)."""
-    _, _, moon = bodies
+    the transit search (the crescent's evenings need only the moonset). However short the time up or down, it is
+    found (`horizon_crossings`)."""
+    earth, _, moon = bodies
     mid = ts.tt_jd((t0.tt + t1.tt) / 2)
     sd = moon_semidiameter_deg(moon_position(bodies, obs, mid).distance_km)
-    f = almanac.risings_and_settings(bodies_eph(bodies), moon, obs.topos,
-                                     horizon_degrees=obs.horizon_deg, radius_degrees=sd)
-    times, ev = almanac.find_discrete(t0, t1, f)
-    return split_events(times, ev)
+    level = obs.horizon_deg - sd                     # the centre's altitude when the upper limb touches the horizon
+    v = obs.vantage(earth)
+
+    def above(tt):
+        """Height (degrees) of the upper limb over the horizon at each TT."""
+        t = ts.tt_jd(tt)
+        t._nutation_angles_radians = iau2000b_radians(t)     # the short series, as Skyfield's own searches: faster
+        return v.at(t).observe(moon).apparent().altaz()[0].degrees - level
+    rises, sets = horizon_crossings(above, float(t0.tt), float(t1.tt))
+    return [ts.tt_jd(x) for x in rises], [ts.tt_jd(x) for x in sets]
 
 
 # ---------------------------------------------------------------------------------------- physical ephemeris

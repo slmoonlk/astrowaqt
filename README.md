@@ -159,8 +159,8 @@ print(f"Qibla {q.azimuth:.2f}° from true north, {q.distance_km:,.0f} km to the 
 Fajr     05:01:45
 Sunrise  06:16:46
 Dhuhr    12:08:31
-Asr I    15:30:02
-Asr II   16:22:09
+Asr I    15:30:01
+Asr II   16:22:08
 Maghrib  18:00:16
 Isha     19:15:16
 Qibla 294.68° from true north, 4,592 km to the Kaaba
