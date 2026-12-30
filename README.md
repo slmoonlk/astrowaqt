@@ -42,7 +42,7 @@ The app turns the results into timetables, maps, posters and videos ready to pub
 | Official Umm al-Qura table, 1343–1500 AH | ✅ | ✅ |
 | Universal Hijri (UHC) and Tabular calendars | ✅ | – |
 | World maps, posters and videos | ✅ | – |
-| 87,953 towns, offline | ✅ | – |
+| 223,000 towns, offline | ✅ | – |
 | **Best for** | Mosques, teachers, observers | Developers, researchers |
 | **Get it** | [Releases](https://github.com/slmoonlk/astrowaqt/releases) (coming soon) | [Quick start](#python-quick-start) |
 
@@ -239,6 +239,8 @@ Run the tests with `pytest`.
   MABIMS or the **Tabular** calendar, with an adjustment of up to 2 days either way
 - Month pages, year planners, a comparison of the methods, and the month starts announced by Saudi Arabia
 - The span between two dates in lunar and in solar years, months and days
+- **What comes next:** the coming eclipses, Moon phases, seasons and important Hijri days in one list, to save as a
+  calendar file (`.ics`) for your own calendar program
 - Printable calendars: a year on A4 pages (PDF, PNG or SVG), in light or dark colours
 
 </details>
@@ -266,7 +268,7 @@ Run the tests with `pytest`.
 <details>
 <summary><b>Places and time</b></summary>
 
-- An **offline directory of 87,953 towns in 249 countries**, with elevation and time zone, and your own towns
+- An **offline directory of 223,303 towns in 248 countries and territories**, with elevation and time zone, and your own towns
   imported from GeoNames, CSV or Excel
 - Place search with OpenStreetMap (Nominatim), elevation lookup, and pins on a map
 - Any date and time: live, played forward or back, or typed as a Julian Date or UT1; the Julian calendar before
@@ -280,6 +282,7 @@ Run the tests with `pytest`.
 <summary><b>Easy to use</b></summary>
 
 - Light and dark mode, works on small laptop screens, and a short guided tour on first start
+- **Find** (Ctrl+K): one box for a place, a date, an event, a section or a setting, answered offline
 - Keyboard shortcuts, and support for screen readers
 - English prayer names throughout
 
@@ -334,6 +337,8 @@ and share it with your mosque, school or astronomy group.
 - [JPL DE442 / DE441](https://ssd.jpl.nasa.gov/planets/eph_export.html) planetary ephemerides (NASA JPL)
 - [GeographicLib](https://geographiclib.sourceforge.io/) by Charles Karney: geodesics for the Qibla
 - [IERS](https://www.iers.org/) Earth-orientation data, and the [World Magnetic Model](https://www.ncei.noaa.gov/products/world-magnetic-model) (NOAA / BGS)
+- The app's town directory: [GeoNames](https://www.geonames.org/) (CC BY 4.0, changed); for Sri Lanka, the Survey
+  Department of Sri Lanka through the [Humanitarian Data Exchange](https://data.humdata.org/) (CC BY-IGO)
 - The Umm al-Qura table from [hijridate](https://github.com/dralshehri/hijridate) (see `assets/umm_al_qura/`)
 - Refraction: G. G. Bennett (1982), *The Calculation of Astronomical Refraction in Marine Navigation*, Journal of
   Navigation 35
